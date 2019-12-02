@@ -1,27 +1,10 @@
 version: '2'
 
 services:
-  cadvisor:
-    container_name: cadvisor
-    image: google/cadvisor:latest
-    restart: unless-stopped
-    environment:
-      - PUID=65534
-      - PGID=65534
-      - TZ='America/Los Angeles'
-    ports:
-      - 8080:8080
-    volumes:
-      - /:/rootfs:ro
-      - /var/run:/var/run:ro
-      - /sys:/sys:ro
-      - /var/lib/docker/:/var/lib/docker:ro
-      - /dev/disk/:/dev/disk:ro
-
   bazarr:
     container_name: bazarr
     image: linuxserver/bazarr:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PUID=65534
       - PGID=65534
@@ -36,7 +19,7 @@ services:
   hydra2:
     container_name: hydra2
     image: linuxserver/hydra2:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PGID=65534
       - PUID=65534
@@ -51,7 +34,7 @@ services:
   jackett:
     container_name: jackett
     image: linuxserver/jackett:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PGID=65534
       - PUID=65534
@@ -65,7 +48,7 @@ services:
   jellyfin:
     container_name: jellyfin
     image: linuxserver/jellyfin:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PGID=65534
       - PUID=65534
@@ -74,6 +57,7 @@ services:
       - 8096:8096/tcp
       - 8920:8920/tcp
     volumes:
+      - /opt/gnas/certs:/certs:ro
       - /opt/gnas/jellyfin/config:/config
       - /opt/gnas/jellyfin/plugins:/var/lib/jellyfin/plugins
       - /storage:/data
@@ -82,7 +66,7 @@ services:
   lidarr:
     container_name: lidarr
     image: linuxserver/lidarr:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PGID=65534
       - PUID=65534
@@ -98,7 +82,7 @@ services:
   nzbget:
     container_name: nzbget
     image: linuxserver/nzbget:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PGID=65534
       - PUID=65534
@@ -110,17 +94,17 @@ services:
       - /opt/gnas/nzbget:/config
       - /storage/Downloads:/downloads
 
-
   plex:
     container_name: plex
     image: plexinc/pms-docker:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PLEX_GID=65534
       - PLEX_UID=65534
       - TZ='America/Los Angeles'
     network_mode: host
     volumes:
+      - /opt/gnas/certs:/certs:ro
       - /opt/gnas/plex:/config
       - /storage:/data
       - /storage/Transcode:/transcode
@@ -128,7 +112,7 @@ services:
   qbittorrent:
     container_name: qbittorrent
     image: linuxserver/qbittorrent:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PGID=65534
       - PUID=65534
@@ -147,7 +131,7 @@ services:
   radarr:
     container_name: radarr
     image: linuxserver/radarr:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PGID=65534
       - PUID=65534
@@ -163,7 +147,7 @@ services:
   sonarr:
     container_name: sonarr
     image: linuxserver/sonarr:latest
-    restart: unless-stopped
+    restart: on-failure
     environment:
       - PGID=65534
       - PUID=65534
