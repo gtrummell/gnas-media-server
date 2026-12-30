@@ -1,36 +1,30 @@
-.PHONY: help
+.PHONY: help check up down update logs vpn-check
 .DEFAULT_GOAL := help
-VERSION=`cat VERSION`
-
-# Self-documenting Makefile based on code written by [François Zaninotto](http://bit.ly/2PYuVj1)
 
 help:
-	@echo "Make targets for GNAS Linuxserver.io HTPC Portainer Templates:"
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "%-12s %s\n", $$1, $$2}'
 
-clean: ## Sanitize the workspace by removing containers"
-	@echo "Sanitize the workspace by removing containers"
-	-docker -l fatal stop gnas-media-server
-	-docker -l fatal rm -f gnas-portainer-tempates
-	-docker -l fatal rmi -f gnas-media-server
+CONFIG = docker compose --env-file .env.example --profile admin --profile metrics
+check: ## Validate every compose combination (needs no Docker daemon)
+	$(CONFIG) -f compose.yaml config -q
+	$(CONFIG) -f compose.yaml -f compose.nordvpn.yaml config -q
+	$(CONFIG) -f compose.yaml -f compose.gpu.yaml config -q
+	$(CONFIG) -f compose.yaml -f compose.nordvpn.yaml -f compose.gpu.yaml config -q
+	sh -n scripts/transmission-port.sh
 
-get-deps: ## Retrieve dependencies locally
-	@echo "Retrieve dependencies locally"
-	@docker -l fatal pull hadolint/hadolint:latest
-	@docker -l fatal pull nginx:stable-alpine
-	@docker -l fatal pull sdesbure/yamllint:latest
-	@docker -l fatal pull sahsu/docker-jsonlint:latest
+up: ## Start or apply changes
+	docker compose up -d --remove-orphans
 
-build-image: clean test-template test-dockerfile get-deps ## Build an image from the Dockerfile
-	@echo "Build an image from the Dockerfile"
-	@docker -l fatal build . -t gtrummell/gnas-media-server:$(VERSION)
+down: ## Stop and remove the containers (data stays)
+	docker compose down
 
-test-dockerfile: ## Test the Dockerfile for lint
-	@echo "Lint-test the Dockerfile"
-	@docker -l fatal run -i --rm hadolint/hadolint:latest < Dockerfile
+update: ## Pull new images and restart what changed
+	docker compose pull
+	docker compose up -d --remove-orphans
 
-test-template: ## Test the Portainer Templates JSON file for lint
-	@echo "Lint-test the Portainer Templates JSON file"
-	@docker -l fatal run -v ${PWD}:/jsonlint --rm sahsu/docker-jsonlint jsonlint -q /jsonlint/templates.json
+logs: ## Follow the logs
+	docker compose logs -f --tail=100
 
-ci: test-template test-dockerfile ## Run all tests
+vpn-check: ## Compare the VM's public IP with the downloaders' (must differ)
+	@h=$$(curl -fsSm 15 https://ipinfo.io/ip) && v=$$(docker compose exec -T transmission curl -fsSm 15 https://ipinfo.io/ip) && \
+	echo "VM: $$h   Transmission: $$v" && test "$$h" != "$$v"

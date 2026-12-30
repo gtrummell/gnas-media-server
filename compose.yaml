@@ -1,0 +1,285 @@
+# Media server. Settings: .env (copy .env.example). Setup: README.md.
+#
+# VPN: everything that searches or downloads shares gluetun's network namespace, so it can
+# only reach the internet through the tunnel. gluetun's firewall is the kill switch.
+# Proton VPN is the default; compose.nordvpn.yaml switches to NordVPN.
+name: media
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}
+
+x-app: &app
+  restart: unless-stopped
+  logging: *logging
+
+x-lsio-env: &lsio-env
+  PUID: ${PUID:-1000}
+  PGID: ${PGID:-1000}
+  TZ: ${TZ:-Etc/UTC}
+
+# restart: true recreates the app with gluetun; otherwise it keeps a dead network namespace.
+x-vpn: &vpn
+  <<: *app
+  network_mode: service:gluetun
+  depends_on:
+    gluetun: {condition: service_healthy, restart: true}
+
+services:
+  # --- access ---------------------------------------------------------------
+  # Read-only view of the Docker API, so Traefik never holds the Docker socket.
+  socket-proxy:
+    <<: *app
+    image: lscr.io/linuxserver/socket-proxy:latest
+    environment: {CONTAINERS: 1, POST: 0}
+    read_only: true
+    tmpfs: [/run]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: [socket]
+
+  traefik:
+    <<: *app
+    image: traefik:${TRAEFIK_TAG:-v3}
+    depends_on: [socket-proxy]
+    command:
+      - --providers.docker=true
+      - --providers.docker.endpoint=tcp://socket-proxy:2375
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=media
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http.tls=true
+      - --entrypoints.metrics.address=:9351
+      - --metrics.prometheus=true
+      - --metrics.prometheus.entrypoint=metrics
+      - --api.dashboard=true
+      - --global.sendanonymoususage=false
+      - --global.checknewversion=false
+    ports: ["80:80", "443:443", "9351:9351"]
+    volumes:
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
+      - ${CONFIG_ROOT:-/srv/media-config}/certs:/certs:ro
+    networks: [socket, media]
+    labels:
+      traefik.enable: "true"
+      # Admin UIs: only these source networks.
+      traefik.http.middlewares.lan-only.ipallowlist.sourcerange: ${LAN_SUBNETS:?set LAN_SUBNETS in .env}
+      traefik.http.routers.traefik.rule: Host(`traefik.${DOMAIN:-example.com}`)
+      traefik.http.routers.traefik.entrypoints: websecure
+      traefik.http.routers.traefik.middlewares: lan-only@docker
+      traefik.http.routers.traefik.service: api@internal
+
+  # --- VPN ------------------------------------------------------------------
+  gluetun:
+    <<: *app
+    image: qmcgaw/gluetun:${GLUETUN_TAG:-v3}
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      VPN_SERVICE_PROVIDER: protonvpn
+      VPN_TYPE: wireguard
+      SERVER_COUNTRIES: ${VPN_COUNTRIES:-United States}
+      # Proton assigns a random port; the script hands it to Transmission.
+      PORT_FORWARD_ONLY: "on"
+      VPN_PORT_FORWARDING: "on"
+      VPN_PORT_FORWARDING_UP_COMMAND: /bin/sh /scripts/transmission-port.sh {{PORT}}
+    secrets: [wireguard_private_key]
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/gluetun:/gluetun
+      - ./scripts/transmission-port.sh:/scripts/transmission-port.sh:ro
+    networks: [media]
+
+  # --- downloads and library management (all inside the VPN) -----------------
+  transmission:
+    <<: *vpn
+    image: lscr.io/linuxserver/transmission:latest
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/transmission:/config
+      - ${STORAGE_ROOT:-/srv/media}:/data
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.transmission.rule: Host(`transmission.${DOMAIN:-example.com}`)
+      traefik.http.routers.transmission.entrypoints: websecure
+      traefik.http.routers.transmission.middlewares: lan-only@docker
+      traefik.http.services.transmission.loadbalancer.server.port: "9091"
+
+  sabnzbd:
+    <<: *vpn
+    image: lscr.io/linuxserver/sabnzbd:latest
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/sabnzbd:/config
+      - ${STORAGE_ROOT:-/srv/media}:/data
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.sabnzbd.rule: Host(`sabnzbd.${DOMAIN:-example.com}`)
+      traefik.http.routers.sabnzbd.entrypoints: websecure
+      traefik.http.routers.sabnzbd.middlewares: lan-only@docker
+      traefik.http.services.sabnzbd.loadbalancer.server.port: "8080"
+
+  prowlarr:
+    <<: *vpn
+    image: lscr.io/linuxserver/prowlarr:latest
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/prowlarr:/config
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.prowlarr.rule: Host(`prowlarr.${DOMAIN:-example.com}`)
+      traefik.http.routers.prowlarr.entrypoints: websecure
+      traefik.http.routers.prowlarr.middlewares: lan-only@docker
+      traefik.http.services.prowlarr.loadbalancer.server.port: "9696"
+
+  radarr:
+    <<: *vpn
+    image: lscr.io/linuxserver/radarr:latest
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/radarr:/config
+      - ${STORAGE_ROOT:-/srv/media}:/data
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.radarr.rule: Host(`radarr.${DOMAIN:-example.com}`)
+      traefik.http.routers.radarr.entrypoints: websecure
+      traefik.http.routers.radarr.middlewares: lan-only@docker
+      traefik.http.services.radarr.loadbalancer.server.port: "7878"
+
+  sonarr:
+    <<: *vpn
+    image: lscr.io/linuxserver/sonarr:latest
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/sonarr:/config
+      - ${STORAGE_ROOT:-/srv/media}:/data
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.sonarr.rule: Host(`sonarr.${DOMAIN:-example.com}`)
+      traefik.http.routers.sonarr.entrypoints: websecure
+      traefik.http.routers.sonarr.middlewares: lan-only@docker
+      traefik.http.services.sonarr.loadbalancer.server.port: "8989"
+
+  lidarr:
+    <<: *vpn
+    image: lscr.io/linuxserver/lidarr:latest
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/lidarr:/config
+      - ${STORAGE_ROOT:-/srv/media}:/data
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.lidarr.rule: Host(`lidarr.${DOMAIN:-example.com}`)
+      traefik.http.routers.lidarr.entrypoints: websecure
+      traefik.http.routers.lidarr.middlewares: lan-only@docker
+      traefik.http.services.lidarr.loadbalancer.server.port: "8686"
+
+  bazarr:
+    <<: *vpn
+    image: lscr.io/linuxserver/bazarr:latest
+    environment: *lsio-env
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/bazarr:/config
+      - ${STORAGE_ROOT:-/srv/media}:/data
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.bazarr.rule: Host(`bazarr.${DOMAIN:-example.com}`)
+      traefik.http.routers.bazarr.entrypoints: websecure
+      traefik.http.routers.bazarr.middlewares: lan-only@docker
+      traefik.http.services.bazarr.loadbalancer.server.port: "6767"
+
+  # --- playback and transcoding (outside the VPN) ----------------------------
+  # No lan-only, so players on other networks can reach it. Media is read-only.
+  jellyfin:
+    <<: *app
+    image: jellyfin/jellyfin:latest
+    user: ${PUID:-1000}:${PGID:-1000}
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      JELLYFIN_PublishedServerUrl: https://jellyfin.${DOMAIN:-example.com}
+    ports: ["8096:8096", "7359:7359/udp"]   # direct access for TV apps; LAN discovery
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/jellyfin/config:/config
+      - ${CONFIG_ROOT:-/srv/media-config}/jellyfin/cache:/cache
+      - ${STORAGE_ROOT:-/srv/media}:/data:ro
+    networks: [media]
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.jellyfin.rule: Host(`jellyfin.${DOMAIN:-example.com}`)
+      traefik.http.routers.jellyfin.entrypoints: websecure
+      traefik.http.services.jellyfin.loadbalancer.server.port: "8096"
+
+  # Server and its built-in node in one container.
+  tdarr:
+    <<: *app
+    image: ghcr.io/haveagitgat/tdarr:latest
+    environment:
+      <<: *lsio-env
+      UMASK_SET: "002"
+      serverIP: 0.0.0.0
+      serverPort: 8266
+      webUIPort: 8265
+      internalNode: "true"
+      inContainer: "true"
+      nodeName: media
+    volumes:
+      - ${CONFIG_ROOT:-/srv/media-config}/tdarr/server:/app/server
+      - ${CONFIG_ROOT:-/srv/media-config}/tdarr/configs:/app/configs
+      - ${CONFIG_ROOT:-/srv/media-config}/tdarr/logs:/app/logs
+      - ${STORAGE_ROOT:-/srv/media}:/data
+      - ${STORAGE_ROOT:-/srv/media}/Transcode:/temp
+    networks: [media]
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.tdarr.rule: Host(`tdarr.${DOMAIN:-example.com}`)
+      traefik.http.routers.tdarr.entrypoints: websecure
+      traefik.http.routers.tdarr.middlewares: lan-only@docker
+      traefik.http.services.tdarr.loadbalancer.server.port: "8265"
+
+  # --- optional: COMPOSE_PROFILES=admin,metrics in .env ----------------------
+  portainer:
+    <<: *app
+    profiles: [admin]
+    image: portainer/portainer-ce:lts
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${CONFIG_ROOT:-/srv/media-config}/portainer:/data
+    networks: [media]
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.portainer.rule: Host(`portainer.${DOMAIN:-example.com}`)
+      traefik.http.routers.portainer.entrypoints: websecure
+      traefik.http.routers.portainer.middlewares: lan-only@docker
+      traefik.http.services.portainer.loadbalancer.server.port: "9000"
+
+  # For an external Prometheus.
+  sabnzbd-exporter:
+    <<: *app
+    profiles: [metrics]
+    image: ghcr.io/onedr0p/exportarr:latest
+    command: [sabnzbd]
+    environment:
+      PORT: 9387
+      URL: http://gluetun:8080
+      API_KEY: ${SABNZBD_API_KEY:-}
+    ports: ["9387:9387"]
+    networks: [media]
+
+  transmission-exporter:
+    <<: *app
+    profiles: [metrics]
+    image: metalmatze/transmission-exporter:latest
+    environment: {TRANSMISSION_ADDR: "http://gluetun:9091"}
+    ports: ["19091:19091"]
+    networks: [media]
+
+networks:
+  media: {name: media}
+  socket: {internal: true}
+
+secrets:
+  wireguard_private_key: {file: ./secrets/protonvpn_wireguard_key}

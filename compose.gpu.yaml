@@ -1,0 +1,8 @@
+# Intel hardware transcoding (VAAPI), once the VM has a /dev/dri. In .env:
+#   COMPOSE_FILE=compose.yaml:compose.gpu.yaml
+services:
+  jellyfin:
+    devices: ["/dev/dri:/dev/dri"]
+    group_add: ["${RENDER_GID:-993}"]   # getent group render
+  tdarr:
+    devices: ["/dev/dri:/dev/dri"]

@@ -1,0 +1,10 @@
+# Certificate delivered to $CONFIG_ROOT/certs. Until it's there, Traefik serves a self-signed one.
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /certs/fullchain.pem
+        keyFile: /certs/key.pem
+  options:
+    default:
+      minVersion: VersionTLS12

@@ -1,0 +1,15 @@
+# Example: NordVPN instead of Proton VPN. In .env:
+#   COMPOSE_FILE=compose.yaml:compose.nordvpn.yaml
+# Put the NordLynx (WireGuard) private key in secrets/nordvpn_wireguard_key.
+# NordVPN has no port forwarding: torrents still work, with fewer incoming peers.
+services:
+  gluetun:
+    environment:
+      VPN_SERVICE_PROVIDER: nordvpn
+      SERVER_CATEGORIES: P2P
+      PORT_FORWARD_ONLY: "off"
+      VPN_PORT_FORWARDING: "off"
+      VPN_PORT_FORWARDING_UP_COMMAND: ""
+
+secrets:
+  wireguard_private_key: {file: ./secrets/nordvpn_wireguard_key}

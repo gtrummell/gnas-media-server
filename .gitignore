@@ -1,2 +1,7 @@
 .idea/
 tmp/*
+
+# local settings and credentials
+.env
+secrets/*
+!secrets/.gitkeep

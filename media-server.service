@@ -1,0 +1,21 @@
+# Starts the stack at boot, after storage is mounted. Containers that share gluetun's network
+# need it running first, which Docker's own restart policy doesn't guarantee.
+[Unit]
+Description=Media server
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/media /srv/media-config
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/media-server
+ExecStart=/usr/bin/docker compose up -d
+ExecStop=/usr/bin/docker compose stop
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target
